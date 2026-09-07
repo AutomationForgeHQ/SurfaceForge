@@ -1,0 +1,27 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "SurfaceForge",
+  "Description": "Turn a prompt or reference image into reviewable material candidates, graduate one into a PBR map set, and create Unreal material assets. Provider-neutral, editor-only, and built around local-first generation.",
+  "Category": "Automation Forge",
+  "CreatedBy": "Bojan Andrejek",
+  "CreatedByURL": "https://kovati.dev",
+  "DocsURL": "https://github.com/AutomationForgeHQ/SurfaceForge",
+  "SupportURL": "https://github.com/AutomationForgeHQ/SurfaceForge/issues",
+  "EditorOnly": true,
+  "CanContainContent": true,
+  "IsBetaVersion": false,
+  "IsExperimentalVersion": true,
+  "Installed": false,
+  "Modules": [
+    {
+      "Name": "SurfaceForge",
+      "Type": "Editor",
+      "LoadingPhase": "PostEngineInit",
+      "TargetAllowList": [
+        "Editor"
+      ]
+    }
+  ]
+}
