@@ -90,15 +90,15 @@ producing a second set beside the first.
 
 | | |
 |---|---|
-| [`SurfaceForgeLocal`](../SurfaceForgeLocal) | StableMaterials and MatFuse on your own GPU. No account, no fee |
-| [`SurfaceForgePatina`](../SurfaceForgePatina) | PATINA on fal.ai, metered, bring your own key |
-| [`SurfaceForgeToolset`](../SurfaceForgeToolset) | the same actions as MCP tools |
+| [`SurfaceForgeLocal`](https://kovati.dev/plugins/surfaceforge/) | StableMaterials and MatFuse on your own GPU. No account, no fee |
+| [`SurfaceForgePatina`](https://kovati.dev/plugins/surfaceforge/) | PATINA on fal.ai, metered, bring your own key |
+| [`SurfaceForgeToolset`](https://github.com/AutomationForgeHQ/SurfaceForgeToolset) | the same actions as MCP tools |
 
 ## Known gaps
 
-[OPEN_ITEMS.md](OPEN_ITEMS.md) is the register and is kept current. The two worth knowing before you
+OPEN_ITEMS.md is the register and is kept current. The two worth knowing before you
 start: **no provider returns an opacity map**, so a decal has no cutout; and **provenance is one tier
 of three** — artifacts are vaulted, but no ledger is written beside them, so a take can be recovered
 and nothing about what it cost can be answered.
 
-[SCOPE.md](SCOPE.md) is the plan this was built against, including what was deliberately deferred.
+SCOPE.md is the plan this was built against, including what was deliberately deferred.
