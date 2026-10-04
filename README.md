@@ -3,7 +3,7 @@
 Text or a photograph becomes a tiling PBR material in your project: generate a few, look at them,
 keep one, get a material instance with every map wired into it.
 
-**Version 0.1.1. Experimental.** Free and open source, Apache-2.0, like the toolset. The two
+<!-- forge:version -->**Version 0.1.2. Experimental.**<!-- /forge:version --> Free and open source, Apache-2.0, like the toolset. The two
 providers (SurfaceForgeLocal, SurfaceForgePatina) are free but closed-source — see their own
 READMEs.
 
