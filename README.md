@@ -1,3 +1,10 @@
+<!-- kovati:header -->
+<p align="center"><a href="https://kovati.dev/tools/surfaceforge/"><img src="https://raw.githubusercontent.com/AutomationForgeHQ/.github/main/profile/assets/surfaceforge.jpg" width="100%" alt="SurfaceForge, part of Kovati" /></a></p>
+
+<p align="center">Part of <a href="https://kovati.dev"><b>Kovati</b></a>, production tools for Unreal games · <a href="https://kovati.dev/worldbuilding/">Worldbuilding</a><br />
+<a href="https://kovati.dev/tools/surfaceforge/">Product page</a> · <a href="https://docs.kovati.dev">Documentation</a> · <a href="https://kovati.dev/download/">Install with the Kovati Hub</a> · <a href="https://kovati.dev/discord">Discord</a></p>
+<!-- /kovati:header -->
+
 # SurfaceForge
 
 Text or a photograph becomes a tiling PBR material in your project: generate a few, look at them,
