@@ -7,15 +7,14 @@
 
 # SurfaceForge
 
-Text or a photograph becomes a tiling PBR material in your project: generate a few, look at them,
-keep one, get a material instance with every map wired into it.
+Build an Unreal material instance from local PBR maps, a photograph, or a provider-generated material. The input images and the material mapping determine how it tiles.
 
-<!-- forge:version -->**Version 0.1.2. Experimental.**<!-- /forge:version --> Free and open source, Apache-2.0, like the toolset. The two
+<!-- forge:version -->**Version 0.2.0. Experimental.**<!-- /forge:version --> Free and open source, Apache-2.0, like the toolset. The two
 providers (SurfaceForgeLocal, SurfaceForgePatina) are free but closed-source — see their own
 READMEs.
 
-Add-on only in the sense that matters: removing this plugin leaves the textures and materials it
-made behind, and they keep working — see *Surviving removal* below.
+This is an experimental editor tool. Materials that use the supplied plugin master still need it.
+For project-owned outputs, see *Surviving removal* below.
 
 ---
 
@@ -25,12 +24,12 @@ made behind, and they keep working — see *Surviving removal* below.
 describe it  ->  generate previews  ->  choose one  ->  graduate  ->  material
 ```
 
-**Previews are cheap and plural.** Base colour only, at the generation resolution, one per variant.
-Each comes back with its own seed, which is the whole point: the one you choose can be reproduced
-exactly rather than approximately.
+**Previews are base-colour swatches.** They do not show lighting response, normal direction,
+physical scale, or seams.
 
-**Graduation replays that seed** at full quality and fetches every map the provider offers. What you
-picked is what you get, which is not true of "generate again and hope".
+**Graduation starts a separate full-map generation using the selected take's settings and seed.**
+Different inference stages can change the pattern. It is not pixel-identical map extraction from
+the approved swatch. Check the finished material on geometry before using it.
 
 Both halves are the same subsystem whether a person or an agent drives them. The panel edits the
 Surface Definition asset and asks the subsystem to work; the toolset calls the same functions. Neither
@@ -42,6 +41,26 @@ has a privileged path, so an agent and a person can work on the same surface wit
 the panel on itself rather than a details view of its fields.
 
 New definitions live under **Add → Automation Forge → SurfaceForge**.
+
+## Make a material
+
+Open **Tools → Automation Forge → SurfaceForge**, choose **New Surface**, and set **Kind**. Use **Opaque** for a dielectric such as concrete or bark and **Metal** for bare metal.
+
+| Starting point | In the panel | What the material uses |
+|---|---|---|
+| A measured or authored PBR set | Choose **From maps…** and select its base-color PNG. Put `normal.png` and `roughness.png` beside it. | Supplied maps at their decoded dimensions. Include `metallic.png` for metal. Optional siblings include `ao.png`, `height.png`, `specular.png`, `emissive.png` and `opacity.png`. Decals require opacity. |
+| A photograph or a downloaded tile | Choose **From photo…**, then a PNG or JPEG up to 4096 pixels on each edge. | A local relief estimate. Brightness gradients supply normals. Opaque uses roughness 190/255 and metallic 0. Metal uses roughness 100/255 and metallic 1. For painted metal, weathering or mixed surfaces, supply authored roughness and metalness via **From maps…**. |
+| A description or reference for a provider | Enter the brief or choose a Content Browser texture, choose a provider, check the estimate, and **Generate swatches**. | Choose a preview, then **Use exact swatch** for the same local relief estimate, or **Generate full maps** for provider inference. Full generation can change the pattern and incur a fee. |
+
+**Use exact swatch** reads the frozen preview that the panel displayed. PNG input stays byte-identical in the take's base-color file. JPEG is decoded and stored as PNG. The child take records the preview ID. Photographed lighting and edge discontinuities remain in the source. Mixed reflectance needs authored masks.
+
+**Material import settings → Placement** controls the next import. **Automatic** keeps the definition's custom master or the usual stock choice. **Mesh UV** selects the project UV master and exposes a repeat multiplier and offsets in tiles. **World** selects the project world master and exposes tile width and XYZ offsets in centimetres. Each explicit mode requires a compatible project master. Assign it in **Project Settings → Plugins → SurfaceForge → Graduation → Masters**, or install `M_SurfaceForge_MeshUV` and `M_SurfaceForge_World` under the configured `DeployMastersTo` folder. The UV master expects `UVTiling`, `UVOffsetU`, `UVOffsetV`. The world master expects `PhysicalWidthCm`, `UVTiling`, `WorldOffsetX`, `WorldOffsetY`, `WorldOffsetZ`.
+
+**Packed UV** uses the built-in mesh-UV master for opaque dielectric and metal surfaces. Choose **Material import settings → Placement → Packed UV**, set the repeat multiplier and UV offsets, then import a map set. The output includes base color, a tangent-space normal and one linear mask texture. Red stores ambient occlusion, green stores roughness, and blue stores metalness. Missing AO defaults to white. An opaque dielectric can omit metallic for a black metallic channel. Metal still requires a metallic source. Packed UV consumes separate mask inputs, retains their originals in the take vault, and omits displacement from its shader. For a specular workflow, decals, emission or custom shading, choose a compatible master through **Automatic**.
+
+Enable **Save new material and textures to disk** before importing to persist the generated assets. Save the Surface Definition in the Content Browser to retain candidate history across sessions. Use **Open material** to inspect the instance. **Reimport selected take** creates another instance from a completed take using the current finish and works offline with a complete project vault. Keep the vault with the project for future reimports. Check UV cuts and tile edges under a grazing light on the target mesh.
+
+Agents call `ImportLocalSurface` with `bUseExistingMaps` true for map sets or false for photos. For a generated preview, call `FreezeSurfaceSwatch`, inspect its local file, then call `MakeMapsFromSwatch` with the same candidate ID. `SetSurfaceFinish` supplies the same placement and save settings as the panel. `ImportSurfaceCandidate` reimports an existing take.
 
 ## Masters, and why there are three
 
@@ -59,16 +78,17 @@ Which one is used is decided by **what came back**, not by which provider was as
 metallic input would be silently wrong rather than obviously wrong.
 
 Their parameters are named for the importer's own slugs — `basecolor`, `normal`, `roughness`,
-`metallic`, `height`, `ao`, `specular`, `opacity`. A master of your own must use those exact names or
-it receives nothing. Maps a provider does not return fall back to the master's defaults: white for ao
-and opacity, black for metallic and height, so an absent map reads as "no occlusion" rather than as a
-black surface.
+`metallic`, `height`, `ao`, `specular`, `opacity`. A custom master needs the matching required
+texture parameters. Base colour, normal and roughness are required for complete material import;
+metal and decal additionally require their corresponding metallic or opacity map. Optional maps
+may use a valid master's defaults. Unsupported material kinds should use a reviewed custom master,
+not a generic opaque shader.
 
-`PhysicalWidthCm` scales the UVs, so the same generated surface can be a floor plate or a wall panel
-without regenerating it. On the metalness master `height` drives a bump offset with a `HeightRatio`
+The width setting is passed as `PhysicalWidthCm`. Its effect depends on the master's UV setup;
+it is not a world-space size guarantee for arbitrary geometry. On the metalness master `height` drives a bump offset with a `HeightRatio`
 to turn it down or off.
 
-**Point a definition at your own master and it wins.** Nothing here overrides a reviewed choice.
+**A custom master is an explicit choice.** Verify that it exposes the required textures and uses the right shader domain.
 
 ## Surviving removal
 
@@ -76,8 +96,8 @@ Masters ship inside this plugin, which is convenient and not durable — an inst
 breaks if the plugin is uninstalled.
 
 `DeployMastersTo` in the settings names a project folder, and **a copy of a master found there is
-preferred over the plugin's own**. Deploy the masters once and every later graduation parents to
-project content, after which the generated materials work with this plugin deleted.
+preferred over the plugin's own**. Use a project-owned parent and copy or replace all of its dependencies before expecting the
+material to work without this plugin.
 
 Copying them there is a manual step today. The resolution half is built; the button is not.
 
@@ -90,8 +110,8 @@ Copying them there is a manual step today. The resolution half is built; the but
 | Every graduated map, as PNG | `Forge/Library/SurfaceForge/<definition>/<take>` |
 
 The library copy is never deleted automatically and never expires, which matters on a hosted provider
-whose result URLs do. **A definition owns its outputs**: re-importing overwrites them rather than
-producing a second set beside the first.
+whose result URLs do. Reimport checks the local map cache before calling a provider. New imports
+use fresh output names and leave existing materials and their callers unchanged.
 
 ## Providers
 
@@ -103,9 +123,8 @@ producing a second set beside the first.
 
 ## Known gaps
 
-OPEN_ITEMS.md is the register and is kept current. The two worth knowing before you
-start: **no provider returns an opacity map**, so a decal has no cutout; and **provenance is one tier
-of three** — artifacts are vaulted, but no ledger is written beside them, so a take can be recovered
-and nothing about what it cost can be answered.
+The current supplied providers do not emit opacity, so they cannot generate a cutout decal.
+In-panel 3D material review and learned PBR decomposition of a frozen photograph remain open. Packed masks are available with the Packed UV master. OPEN_ITEMS.md records the original prototype findings. The
+Colony NP24 desktop handoff is the current branch acceptance plan.
 
 SCOPE.md is the plan this was built against, including what was deliberately deferred.

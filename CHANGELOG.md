@@ -8,6 +8,19 @@ not for the commit log.
 Headings are `## <x.y.z> — <date>`. Use `Added` / `Changed` / `Fixed` / `Compatibility` /
 `Known issues`, only the ones that apply.
 
+## 0.2.0 — 2026-12-01
+
+### Added
+- Review a material generated from a prompt or reference before creating Unreal material assets. The finished result is displayed in the NP24 editor preview.
+- Keep approved source tiles available across editor restarts.
+
+### Fixed
+- Adds checks for unreadable, missing and incompatible texture maps before reporting a successful import. Preserves higher-bit-depth height data on the supported path and handles metallic and decal opacity separately.
+
+### Compatibility and limits
+- Preview candidate for UE 5.8 Windows. Use the matching Local, PATINA and Toolset builds; providers are optional.
+- Validate the packaged import and reopened output under fixed lighting before a general release.
+
 ## 0.1.2 — 2026-10-04
 
 ### Changed

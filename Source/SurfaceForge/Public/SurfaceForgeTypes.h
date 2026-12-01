@@ -81,6 +81,8 @@ struct SURFACEFORGE_API FSurfaceProviderCaps
 	UPROPERTY(BlueprintReadOnly, Category="Behaviour") bool bIsLocal = false;
 	UPROPERTY(BlueprintReadOnly, Category="Behaviour") bool bIsMetered = true;
 	UPROPERTY(BlueprintReadOnly, Category="Output") int32 MaxResolution = 0;
+	/** Nonzero for a fixed-size model. */
+	UPROPERTY(BlueprintReadOnly, Category="Output") int32 NativeResolution = 0;
 	UPROPERTY(BlueprintReadOnly, Category="Output") TArray<ESurfaceMapType> OutputMaps;
 	UPROPERTY(BlueprintReadOnly, Category="Models") TArray<FString> ModelIds;
 };
@@ -113,6 +115,15 @@ struct SURFACEFORGE_API FSurfaceGenerationControl
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Generation|Advanced") TMap<FString, FString> Extra;
 };
 
+UENUM(BlueprintType)
+enum class ESurfacePlacement : uint8
+{
+	Automatic,
+	MeshUV,
+	World,
+	CompactUV UMETA(DisplayName="Packed mesh UV"),
+};
+
 USTRUCT(BlueprintType)
 struct SURFACEFORGE_API FSurfaceFinishSettings
 {
@@ -120,6 +131,14 @@ struct SURFACEFORGE_API FSurfaceFinishSettings
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish") ESurfaceMaterialType MaterialType = ESurfaceMaterialType::Opaque;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish", meta=(ClampMin="0.1")) float PhysicalWidthCm = 100.f;
+	/** Automatic keeps the custom or stock master. MeshUV and World use the corresponding project-configured master. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish|Placement") ESurfacePlacement Placement = ESurfacePlacement::Automatic;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish|Placement", meta=(ClampMin="0.001")) float UVTiling = 1.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish|Placement") float UVOffsetU = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish|Placement") float UVOffsetV = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish|Placement", meta=(Units="cm")) float WorldOffsetX = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish|Placement", meta=(Units="cm")) float WorldOffsetY = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish|Placement", meta=(Units="cm")) float WorldOffsetZ = 0.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish") bool bPackORM = true;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish") bool bFlipNormalGreen = false;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Finish") bool bSaveAssets = false;
@@ -147,6 +166,8 @@ struct SURFACEFORGE_API FSurfaceCandidate
 	UPROPERTY(BlueprintReadOnly, Category="Candidate") FString JobId;
 	UPROPERTY(BlueprintReadOnly, Category="Candidate") FName ProviderId;
 	UPROPERTY(BlueprintReadOnly, Category="Candidate") FString ModelId;
+	/** The exact preview whose frozen base color supplied this take, when applicable. */
+	UPROPERTY(BlueprintReadOnly, Category="Provenance") FString ParentCandidateId;
 	UPROPERTY(BlueprintReadOnly, Category="Provenance") FString PromptSnapshot;
 	UPROPERTY(BlueprintReadOnly, Category="Provenance") TSoftObjectPtr<UTexture2D> ReferenceImageSnapshot;
 	UPROPERTY(BlueprintReadOnly, Category="Provenance") FSurfaceGenerationControl ControlSnapshot;
@@ -155,6 +176,8 @@ struct SURFACEFORGE_API FSurfaceCandidate
 	UPROPERTY(BlueprintReadOnly, Category="Candidate") bool bFullMaterial = false;
 	UPROPERTY(BlueprintReadOnly, Category="Candidate") ESurfaceJobStatus Status = ESurfaceJobStatus::Queued;
 	UPROPERTY(BlueprintReadOnly, Category="Candidate") int32 Seed = 0;
+	/** A completion or explicit supported request confirmed the seed, even if it is zero. */
+	UPROPERTY(BlueprintReadOnly, Category="Candidate") bool bHasSeed = false;
 	UPROPERTY(BlueprintReadOnly, Category="Candidate") float Progress = 0.f;
 	UPROPERTY(BlueprintReadOnly, Category="Candidate") double CostUsd = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category="Candidate") TArray<FSurfaceMapArtifact> Maps;

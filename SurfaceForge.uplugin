@@ -1,7 +1,7 @@
 {
   "FileVersion": 3,
-  "Version": 2,
-  "VersionName": "0.1.2",
+  "Version": 3,
+  "VersionName": "0.2.0",
   "FriendlyName": "SurfaceForge",
   "Description": "Turn a prompt or reference image into reviewable material candidates, graduate one into a PBR map set, and create Unreal material assets. Provider-neutral, editor-only, and built around local-first generation.",
   "Category": "Automation Forge",

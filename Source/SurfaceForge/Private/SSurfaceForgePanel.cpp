@@ -1,19 +1,23 @@
 #include "SSurfaceForgePanel.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetThumbnail.h"
+#include "ThumbnailRendering/ThumbnailManager.h"
 #include "ContentBrowserModule.h"
 #include "Editor.h"
+#include "DesktopPlatformModule.h"
+#include "IDesktopPlatform.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Engine/Texture2D.h"
-#include "HttpModule.h"
 #include "IContentBrowserSingleton.h"
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
 #include "ISurfaceProvider.h"
-#include "Interfaces/IHttpResponse.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
 #include "Styling/AppStyle.h"
+#include "Templates/TypeHash.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "SurfaceDefinition.h"
 #include "SurfaceForgeSettings.h"
@@ -24,6 +28,8 @@
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
 #include "Widgets/Input/SSpinBox.h"
+#include "Widgets/Input/SSegmentedControl.h"
+#include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
@@ -67,16 +73,44 @@ namespace SurfacePanel
 			];
 	}
 
+	static TSharedRef<SWidget> AdvancedGroup(const FText& Title, TSharedRef<SWidget> Content)
+	{
+		return SNew(SExpandableArea).InitiallyCollapsed(true).AreaTitle(Title).Padding(8.f).BodyContent()[ Content ];
+	}
+
 	static FText StatusLabel(ESurfaceJobStatus Status)
 	{
 		switch (Status)
 		{
 		case ESurfaceJobStatus::Queued:    return LOCTEXT("Queued", "queued");
 		case ESurfaceJobStatus::Running:   return LOCTEXT("Running", "generating");
-		case ESurfaceJobStatus::Succeeded: return LOCTEXT("Done", "ready");
+		case ESurfaceJobStatus::Succeeded: return LOCTEXT("Done", "waiting for swatch");
 		case ESurfaceJobStatus::Failed:    return LOCTEXT("Failed", "failed");
 		default:                           return LOCTEXT("Cancelled", "cancelled");
 		}
+	}
+
+	static FText FinishLabel(ESurfaceMaterialType Type)
+	{
+		switch (Type)
+		{
+		case ESurfaceMaterialType::Opaque: return LOCTEXT("OpaquePbr", "Opaque PBR");
+		case ESurfaceMaterialType::Metal: return LOCTEXT("MetalPbr", "Metal (metallic map required)");
+		case ESurfaceMaterialType::Decal: return LOCTEXT("LegacyDecal", "Decal (opacity and decal master required)");
+		default:
+			const UEnum* Types = StaticEnum<ESurfaceMaterialType>();
+			return FText::Format(LOCTEXT("LegacyKindFmt", "{0} (custom setup required)"),
+				Types->GetDisplayNameTextByValue(static_cast<int64>(Type)));
+		}
+	}
+
+	static bool HasBaseColor(const FSurfaceCandidate& Candidate)
+	{
+		return Candidate.Maps.ContainsByPredicate([](const FSurfaceMapArtifact& Map)
+		{
+			return Map.Type == ESurfaceMapType::BaseColor
+				&& (!Map.SourceUrl.IsEmpty() || !Map.AbsoluteLocalPath.IsEmpty());
+		});
 	}
 
 	/** Decode PNG/JPEG bytes into a transient texture the panel can draw. */
@@ -115,13 +149,10 @@ void SSurfaceForgePanel::Construct(const FArguments&)
 		}
 	}
 
-	if (const UEnum* Types = StaticEnum<ESurfaceMaterialType>())
-	{
-		for (int32 Index = 0; Index < Types->NumEnums() - 1; ++Index)
-		{
-			MaterialTypeOptions.Add(MakeShared<FString>(Types->GetNameStringByIndex(Index)));
-		}
-	}
+	// The main generator offers finishes its default workflow can actually produce. An existing
+	// custom definition stays unchanged and readable; its specialist setup still lives in Details.
+	MaterialTypeOptions.Add(MakeShared<ESurfaceMaterialType>(ESurfaceMaterialType::Opaque));
+	MaterialTypeOptions.Add(MakeShared<ESurfaceMaterialType>(ESurfaceMaterialType::Metal));
 
 	ChildSlot
 	[
@@ -156,13 +187,21 @@ void SSurfaceForgePanel::Construct(const FArguments&)
 					// Previews: the things still being chosen between.
 					+ SScrollBox::Slot().Padding(0, 0, 8, 8)
 					[
-						SurfacePanel::Group(LOCTEXT("Candidates", "Previews"),
+						SNew(SBox).Visibility_Lambda([this]
+						{
+							const USurfaceDefinition* D = Active();
+							return D && D->LastImport.bSuccess && !D->Candidates.ContainsByPredicate(
+								[](const FSurfaceCandidate& C) { return !C.bFullMaterial; }) ? EVisibility::Collapsed : EVisibility::Visible;
+						})
+						[
+						SurfacePanel::Group(LOCTEXT("Candidates", "Base-colour swatches (2D)"),
 							SNew(SVerticalBox)
 							+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)[ BuildFocus() ]
 							+ SVerticalBox::Slot().AutoHeight()
 							[
 								SAssignNew(CandidateTiles, SWrapBox).UseAllottedSize(true)
 							])
+						]
 					]
 
 					// The material: what the chosen one became. A different kind of thing, so a
@@ -170,7 +209,7 @@ void SSurfaceForgePanel::Construct(const FArguments&)
 					// made this confusing.
 					+ SScrollBox::Slot().Padding(0, 0, 8, 0)
 					[
-						SurfacePanel::Group(LOCTEXT("Material", "Material"),
+						SurfacePanel::Group(LOCTEXT("Material", "Last import: material and maps"),
 							SAssignNew(MaterialBox, SVerticalBox))
 					]
 				]
@@ -180,9 +219,9 @@ void SSurfaceForgePanel::Construct(const FArguments&)
 					SNew(SScrollBox)
 					+ SScrollBox::Slot().Padding(0, 0, 0, 8)[ BuildDefinitionRow() ]
 					+ SScrollBox::Slot().Padding(0, 0, 0, 8)[ BuildBrief() ]
+					+ SScrollBox::Slot().Padding(0, 0, 0, 8)[ BuildActions() ]
 					+ SScrollBox::Slot().Padding(0, 0, 0, 8)[ BuildControls() ]
 					+ SScrollBox::Slot().Padding(0, 0, 0, 8)[ BuildFinish() ]
-					+ SScrollBox::Slot().Padding(0, 0, 0, 8)[ BuildActions() ]
 				]
 			]
 
@@ -220,12 +259,13 @@ void SSurfaceForgePanel::RefreshDefinitionList()
 void SSurfaceForgePanel::SetActiveDefinition(USurfaceDefinition* Definition)
 {
 	ActiveDefinition = Definition;
+	Message.Reset();
 	Previews.Reset();
 	PreviewsRequested.Reset();
 	MapBrushes.Reset();
 	FocusedCandidateId.Reset();
-	LastCandidateSignature = -1;
-	LastMaterialSignature = -1;
+	LastCandidateSignature = MAX_uint32;
+	LastMaterialSignature = MAX_uint32;
 }
 
 TSharedRef<SWidget> SSurfaceForgePanel::BuildDefinitionRow()
@@ -288,7 +328,7 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildBrief()
 					const USurfaceDefinition* D = Active();
 					if (!D || D->ReferenceImage.IsNull())
 					{
-						return LOCTEXT("NoRef", "Reference photo: none - generating from the text above");
+						return LOCTEXT("NoRef", "Optional reference");
 					}
 					return FText::Format(LOCTEXT("RefIs", "Reference photo: {0}"),
 						FText::FromString(D->ReferenceImage.ToSoftObjectPath().GetAssetName()));
@@ -296,7 +336,7 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildBrief()
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
 			[
-				SNew(SButton).Text(LOCTEXT("UseSelected", "Use Content Browser selection"))
+				SNew(SButton).Text(LOCTEXT("UseSelected", "Use selected texture"))
 					.ToolTipText(LOCTEXT("UseSelectedTip",
 						"Take the texture selected in the Content Browser as the reference. On the local model a "
 						"reference replaces the prompt rather than steering it; PATINA uses both."))
@@ -307,12 +347,30 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildBrief()
 				SNew(SButton).Text(LOCTEXT("ClearRef", "Clear"))
 					.OnClicked(this, &SSurfaceForgePanel::OnClearReference)
 			]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+		[
+			SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
+		[
+			SNew(SButton).Text(LOCTEXT("PhotoRelief", "From photo..."))
+				.ToolTipText(LOCTEXT("PhotoReliefTip", "Keep a local PNG or JPEG as base color. Estimate relief from brightness and use the selected Opaque or Metal finish. Runs locally."))
+				.IsEnabled_Lambda([this] { return Active() && !Active()->IsBusy(); })
+				.OnClicked(this, &SSurfaceForgePanel::OnImportLocal, false)
+		]
+		+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
+		[
+			SNew(SButton).Text(LOCTEXT("ImportMaps", "From maps..."))
+				.ToolTipText(LOCTEXT("ImportMapsTip", "Choose the base-color PNG beside normal.png and roughness.png. Include metallic.png for metal and any additional named maps."))
+				.IsEnabled_Lambda([this] { return Active() && !Active()->IsBusy(); })
+				.OnClicked(this, &SSurfaceForgePanel::OnImportLocal, true)
+		]
 		]);
 }
 
 TSharedRef<SWidget> SSurfaceForgePanel::BuildControls()
 {
-	return SurfacePanel::Group(LOCTEXT("How", "How to make it"),
+	return SurfacePanel::AdvancedGroup(LOCTEXT("How", "Generation settings"),
 		SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
 		[ SNew(STextBlock).Text(LOCTEXT("Provider", "Provider")) ]
@@ -359,9 +417,8 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildControls()
 			[
 				SNew(SSpinBox<int32>).MinValue(256).Delta(256)
 				.ToolTipText(LOCTEXT("ResTip",
-					"The size the model generates at, not necessarily the size you end up with. Each "
-					"provider has its own ceiling - StableMaterials makes 512 and nothing larger, so "
-					"asking for more used to hand back 512 without saying so."))
+					"Requested generation resolution, subject to the selected model's supported sizes. "
+					"This is not necessarily the size of the final texture."))
 				.MaxValue_Lambda([this] { return ProviderMaxResolution(); })
 				.MaxSliderValue_Lambda([this] { return ProviderMaxResolution(); })
 				.Value_Lambda([this] { return Active() ? Active()->Control.Resolution : 512; })
@@ -392,8 +449,9 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildControls()
 
 TSharedRef<SWidget> SSurfaceForgePanel::BuildFinish()
 {
-	return SurfacePanel::Group(LOCTEXT("Finish", "What it becomes"),
+	return SurfacePanel::AdvancedGroup(LOCTEXT("Finish", "Material import settings"),
 		SNew(SVerticalBox)
+		.IsEnabled_Lambda([this] { return Active() && !Active()->IsBusy(); })
 		+ SVerticalBox::Slot().AutoHeight()
 		[
 			SNew(SHorizontalBox)
@@ -401,37 +459,29 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildFinish()
 			[ SNew(STextBlock).Text(LOCTEXT("Kind", "Kind")) ]
 			+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 			[
-				SNew(SComboBox<TSharedPtr<FString>>)
+				SNew(SComboBox<TSharedPtr<ESurfaceMaterialType>>)
 				.OptionsSource(&MaterialTypeOptions)
 				.ToolTipText(LOCTEXT("KindTip",
-					"What kind of material the maps are wired into. Decal gets its own master - deferred "
-					"decal domain, translucent, with an opacity input - so a surface meant to be projected "
-					"onto geometry behaves like one. The other kinds share the metalness master today."))
-				.OnGenerateWidget_Lambda([](TSharedPtr<FString> In)
+					"Opaque uses a standard surface master. Metal requires a metallic map. Decals require "
+					"opacity and a decal master; other specialist finishes need a reviewed custom master."))
+				.OnGenerateWidget_Lambda([](TSharedPtr<ESurfaceMaterialType> In)
 				{
-					return SNew(STextBlock).Text(FText::FromString(*In));
+					return SNew(STextBlock).Text(In.IsValid() ? SurfacePanel::FinishLabel(*In) : FText::GetEmpty());
 				})
-				.OnSelectionChanged_Lambda([this](TSharedPtr<FString> In, ESelectInfo::Type)
+				.OnSelectionChanged_Lambda([this](TSharedPtr<ESurfaceMaterialType> In, ESelectInfo::Type)
 				{
-					if (!In.IsValid() || !Active()) { return; }
-					if (const UEnum* Types = StaticEnum<ESurfaceMaterialType>())
+					if (In.IsValid() && Active() && !Active()->IsBusy())
 					{
-						const int64 Value = Types->GetValueByNameString(*In);
-						if (Value != INDEX_NONE)
-						{
-							Active()->Finish.MaterialType = static_cast<ESurfaceMaterialType>(Value);
-							Active()->MarkPackageDirty();
-						}
+						Active()->Modify();
+						Active()->Finish.MaterialType = *In;
+						Active()->MarkPackageDirty();
 					}
 				})
 				[
 					SNew(STextBlock).Text_Lambda([this]
 					{
 						const USurfaceDefinition* D = Active();
-						if (!D) { return FText::GetEmpty(); }
-						const UEnum* Types = StaticEnum<ESurfaceMaterialType>();
-						return Types ? Types->GetDisplayNameTextByValue(static_cast<int64>(D->Finish.MaterialType))
-							: FText::GetEmpty();
+						return D ? SurfacePanel::FinishLabel(D->Finish.MaterialType) : FText::GetEmpty();
 					})
 				]
 			]
@@ -440,14 +490,13 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildFinish()
 		[
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
-			[ SNew(STextBlock).Text(LOCTEXT("Upscale", "Enlarge final")) ]
+			[ SNew(STextBlock).Text(LOCTEXT("Upscale", "Final upscale for new swatches")) ]
 			+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 			[
 				SNew(SSpinBox<int32>).MinValue(0).MaxValue(4).Delta(2)
 				.ToolTipText(LOCTEXT("UpscaleTip",
-					"Enlarge the graduated material after it is generated: 0 keeps the generated size, 2 "
-					"and 4 multiply it. Previews are never enlarged - there is no sense paying to enlarge "
-					"something you are about to discard. Only the hosted provider can do this."))
+					"Set this before generating swatches. A selected swatch keeps its original upscale choice. "
+					"0 keeps the generated size; 2 and 4 upscale the final material only when the model supports it."))
 				.Value_Lambda([this]
 				{
 					const USurfaceDefinition* D = Active();
@@ -470,52 +519,175 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildFinish()
 		[
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
-			[ SNew(STextBlock).Text(LOCTEXT("Width", "Covers (cm)")) ]
+			[ SNew(STextBlock).Text(LOCTEXT("Width", "Tile width hint (cm)")) ]
 			+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 			[
 				SNew(SSpinBox<float>).MinValue(1.f).MaxValue(2000.f).Delta(1.f)
 				.ToolTipText(LOCTEXT("WidthTip",
-					"How much of the world one tile covers. It is written into the material instance, so "
-					"the same surface can be a floor plate or a wall panel without regenerating it."))
+					"Used on the next import only if the parent material reads PhysicalWidthCm for mapping. "
+					"It does not rescale your mesh or change UVs by itself."))
 				.Value_Lambda([this] { return Active() ? Active()->Finish.PhysicalWidthCm : 100.f; })
 				.OnValueChanged_Lambda([this](float V)
 				{
 					if (Active()) { Active()->Finish.PhysicalWidthCm = V; Active()->MarkPackageDirty(); }
 				})
 			]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+		[
+			SNew(SCheckBox)
+			.ToolTipText(LOCTEXT("FlipNormalGTip", "Flip the imported normal map's green channel on the next import. Use only if the supplied normal convention renders bumps inverted. This does not affect the 2D swatch."))
+			.IsChecked_Lambda([this]
+			{
+				return Active() && Active()->Finish.bFlipNormalGreen ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([this](ECheckBoxState State)
+			{
+				if (USurfaceDefinition* D = Active(); D && !D->IsBusy())
+				{
+					D->Modify();
+					D->Finish.bFlipNormalGreen = (State == ECheckBoxState::Checked);
+					D->MarkPackageDirty();
+				}
+			})
+			[ SNew(STextBlock).Text(LOCTEXT("FlipNormalG", "Flip normal green on import")) ]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+		[ BuildPlacement() ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([this] { return Active() && Active()->Finish.bSaveAssets ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.OnCheckStateChanged_Lambda([this](ECheckBoxState State)
+			{
+				if (USurfaceDefinition* D = Active(); D && !D->IsBusy())
+				{
+					D->Modify(); D->Finish.bSaveAssets = State == ECheckBoxState::Checked; D->MarkPackageDirty();
+				}
+			})
+			[ SNew(STextBlock).Text(LOCTEXT("SaveImportedAssets", "Save new material and textures to disk")) ]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+		[
+			SNew(STextBlock).AutoWrapText(true)
+				.Text(LOCTEXT("PackedUVHint", "Packed UV combines occlusion, roughness and metallic in one linear texture for opaque surfaces."))
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 		]);
+}
+
+TSharedRef<SWidget> SSurfaceForgePanel::BuildPlacement()
+{
+	using EMode = ESurfacePlacement;
+	auto Scalar = [this](const FText& Label, float FSurfaceFinishSettings::*Field, float DefaultValue, TOptional<float> MinValue)
+	{
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)[ SNew(STextBlock).Text(Label) ]
+			+ SHorizontalBox::Slot().FillWidth(1.f)
+			[
+				SNew(SSpinBox<float>).MinValue(MinValue).MinSliderValue(MinValue).MaxSliderValue(10.f).Delta(.01f)
+				.Value_Lambda([this, Field, DefaultValue] { return Active() ? Active()->Finish.*Field : DefaultValue; })
+				.OnValueCommitted_Lambda([this, Field](float V, ETextCommit::Type)
+				{
+					if (USurfaceDefinition* D = Active(); D && !D->IsBusy())
+					{
+						D->Modify(); D->Finish.*Field = V; D->MarkPackageDirty();
+					}
+				})
+			];
+	};
+	return SNew(SExpandableArea)
+		.InitiallyCollapsed(true)
+		.AreaTitle(LOCTEXT("PlacementAdvanced", "Placement"))
+		.BodyContent()
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+			[
+				SNew(SSegmentedControl<EMode>)
+				.Value_Lambda([this] { return Active() ? Active()->Finish.Placement : EMode::Automatic; })
+				.OnValueChanged_Lambda([this](EMode Mode)
+				{
+					if (USurfaceDefinition* D = Active(); D && !D->IsBusy())
+					{
+						D->Modify(); D->Finish.Placement = Mode; D->MarkPackageDirty();
+					}
+				})
+				+ SSegmentedControl<EMode>::Slot(EMode::Automatic).Text(LOCTEXT("AutoMaster", "Automatic"))
+				+ SSegmentedControl<EMode>::Slot(EMode::MeshUV).Text(LOCTEXT("UVMaster", "Mesh UV"))
+				+ SSegmentedControl<EMode>::Slot(EMode::CompactUV).Text(LOCTEXT("CompactUV", "Packed UV"))
+				+ SSegmentedControl<EMode>::Slot(EMode::World).Text(LOCTEXT("WorldMaster", "World"))
+			]
+			+ SVerticalBox::Slot().AutoHeight()[ Scalar(LOCTEXT("Repeats", "Tiling multiplier"), &FSurfaceFinishSettings::UVTiling, 1.f, .001f) ]
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SVerticalBox)
+				.Visibility_Lambda([this] { return Active() && Active()->Finish.Placement != EMode::World ? EVisibility::Visible : EVisibility::Collapsed; })
+				+ SVerticalBox::Slot().AutoHeight()[ Scalar(LOCTEXT("OffsetU", "U offset (tiles)"), &FSurfaceFinishSettings::UVOffsetU, 0.f, {}) ]
+				+ SVerticalBox::Slot().AutoHeight()[ Scalar(LOCTEXT("OffsetV", "V offset (tiles)"), &FSurfaceFinishSettings::UVOffsetV, 0.f, {}) ]
+			]
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SVerticalBox)
+				.Visibility_Lambda([this] { return Active() && Active()->Finish.Placement == EMode::World ? EVisibility::Visible : EVisibility::Collapsed; })
+				+ SVerticalBox::Slot().AutoHeight()[ Scalar(LOCTEXT("WorldX", "X offset (cm)"), &FSurfaceFinishSettings::WorldOffsetX, 0.f, {}) ]
+				+ SVerticalBox::Slot().AutoHeight()[ Scalar(LOCTEXT("WorldY", "Y offset (cm)"), &FSurfaceFinishSettings::WorldOffsetY, 0.f, {}) ]
+				+ SVerticalBox::Slot().AutoHeight()[ Scalar(LOCTEXT("WorldZ", "Z offset (cm)"), &FSurfaceFinishSettings::WorldOffsetZ, 0.f, {}) ]
+			]
+		];
 }
 
 TSharedRef<SWidget> SSurfaceForgePanel::BuildActions()
 {
-	return SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot().VAlign(VAlign_Center).FillWidth(1.f)
+	return SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
 		[
-			SNew(STextBlock).Text(this, &SSurfaceForgePanel::EstimateText)
+			SNew(STextBlock).AutoWrapText(true).Text(this, &SSurfaceForgePanel::EstimateText)
 				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 		]
-		+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
+		+ SVerticalBox::Slot().AutoHeight()
 		[
-			SNew(SButton).Text(LOCTEXT("Generate", "Generate previews"))
-				.ToolTipText(LOCTEXT("GenerateTip",
-					"Make the chosen number of variants, base colour only. Each gets its own seed, so the one "
-					"you keep can be reproduced exactly."))
-				.IsEnabled(this, &SSurfaceForgePanel::CanGenerate)
-				.OnClicked(this, &SSurfaceForgePanel::OnGenerate)
-		]
-		+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
-		[
-			SNew(SButton).Text(LOCTEXT("Graduate", "Graduate chosen"))
-				.ToolTipText(LOCTEXT("GraduateTip",
-					"Replay the chosen preview's seed at full quality, fetch every map, and import a material."))
-				.IsEnabled(this, &SSurfaceForgePanel::CanGraduate)
-				.OnClicked(this, &SSurfaceForgePanel::OnGraduate)
-		]
-		+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
-		[
-			SNew(SButton).Text(LOCTEXT("OpenMat", "Open material"))
-				.IsEnabled_Lambda([this] { return Active() && !Active()->LastImport.Material.IsNull(); })
-				.OnClicked(this, &SSurfaceForgePanel::OnOpenMaterial)
+			SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f))
+			+ SWrapBox::Slot()
+			[
+				SNew(SButton).Text(LOCTEXT("Generate", "Generate swatches"))
+					.ToolTipText(LOCTEXT("GenerateTip",
+						"Request base-colour swatches to compare looks. These are flat images, not lit material previews."))
+					.IsEnabled(this, &SSurfaceForgePanel::CanGenerate)
+					.OnClicked(this, &SSurfaceForgePanel::OnGenerate)
+			]
+			+ SWrapBox::Slot()
+			[
+				SNew(SButton).Text(LOCTEXT("KeepSwatch", "Use exact swatch"))
+					.ToolTipText(LOCTEXT("KeepSwatchTip", "Keep the chosen base color exactly. Estimate relief locally from its brightness, with uniform roughness and metalness."))
+					.Visibility_Lambda([this] { return CanGraduate() ? EVisibility::Visible : EVisibility::Collapsed; })
+					.IsEnabled_Lambda([this] { return CanGraduate() && Previews.Contains(Active()->SelectedCandidateId); })
+					.OnClicked(this, &SSurfaceForgePanel::OnMakeMapsFromSwatch)
+			]
+			+ SWrapBox::Slot()
+			[
+				SNew(SButton).Text(LOCTEXT("Graduate", "Generate full maps"))
+					.ToolTipText(LOCTEXT("GraduateTip",
+						"Request maps using the selected swatch's inputs. The result may differ from the swatch. If a material instance is created, inspect it in Unreal's material editor."))
+					.Visibility_Lambda([this] { return CanGraduate() ? EVisibility::Visible : EVisibility::Collapsed; })
+					.OnClicked(this, &SSurfaceForgePanel::OnGraduate)
+			]
+			+ SWrapBox::Slot()
+			[
+				SNew(SButton).Text(LOCTEXT("ReimportSelected", "Reimport selected take"))
+					.Visibility_Lambda([this]
+					{
+						const FSurfaceCandidate* Selected = Active() ? Active()->FindSelectedCandidatePtr() : nullptr;
+						return Selected && Selected->bFullMaterial ? EVisibility::Visible : EVisibility::Collapsed;
+					})
+					.IsEnabled_Lambda([this] { return Active() && !Active()->IsBusy(); })
+					.ToolTipText(LOCTEXT("ReimportSelectedTip", "Import this take with the current finish into new assets. A complete local cache works offline."))
+					.OnClicked_Lambda([this]
+					{
+						if (USurfaceForgeSubsystem* Subsystem = USurfaceForgeSubsystem::Get(); Subsystem && Active())
+							Subsystem->DownloadAndImport(Active(), Active()->SelectedCandidateId, {});
+						return FReply::Handled();
+					})
+			]
 		];
 }
 
@@ -524,6 +696,7 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildFocus()
 	// One large preview, because a 128px swatch is enough to tell four rusts apart and not enough to
 	// judge one. Clicking any tile puts it here.
 	return SNew(SHorizontalBox)
+		.Visibility_Lambda([this] { return Previews.Contains(FocusedCandidateId) ? EVisibility::Visible : EVisibility::Collapsed; })
 		+ SHorizontalBox::Slot().AutoWidth()
 		[
 			SNew(SBox).WidthOverride(320).HeightOverride(320)
@@ -551,9 +724,9 @@ TSharedRef<SWidget> SSurfaceForgePanel::BuildFocus()
 					[this](const FSurfaceCandidate& X) { return X.CandidateId == FocusedCandidateId; });
 				if (!C)
 				{
-					return LOCTEXT("PickToLook", "Click a preview to see it larger.");
+					return LOCTEXT("PickToLook", "Click a base-colour swatch to see it larger. Use the material editor to judge lighting, normals and roughness.");
 				}
-				return FText::Format(LOCTEXT("FocusFmt", "seed {0}  -  {1}  -  {2}"),
+				return FText::Format(LOCTEXT("FocusFmt", "Flat base-colour swatch | seed {0} | {1}\n{2}"),
 					FText::AsNumber(C->Seed),
 					FText::FromString(C->ModelId),
 					FText::FromString(C->ResolvedPrompt.IsEmpty() ? C->PromptSnapshot : C->ResolvedPrompt));
@@ -571,12 +744,13 @@ void SSurfaceForgePanel::EnsurePreview(const FSurfaceCandidate& Candidate)
 
 	PreviewsRequested.Add(Candidate.CandidateId);
 	const FString Id = Candidate.CandidateId;
+	const TWeakObjectPtr<USurfaceDefinition> DefinitionAtRequest = ActiveDefinition;
 	TWeakPtr<SSurfaceForgePanel> Weak = SharedThis(this);
 
-	auto Accept = [Weak, Id](const TArray<uint8>& Bytes)
+	auto Accept = [Weak, Id, DefinitionAtRequest](const TArray<uint8>& Bytes)
 	{
 		TSharedPtr<SSurfaceForgePanel> Panel = Weak.Pin();
-		if (!Panel.IsValid()) { return; }
+		if (!Panel.IsValid() || !DefinitionAtRequest.IsValid() || Panel->Active() != DefinitionAtRequest.Get()) { return; }
 		if (UTexture2D* Texture = SurfacePanel::DecodeToTexture(Bytes))
 		{
 			TSharedPtr<FPreview> Preview = MakeShared<FPreview>();
@@ -585,28 +759,19 @@ void SSurfaceForgePanel::EnsurePreview(const FSurfaceCandidate& Candidate)
 			Preview->Brush->SetResourceObject(Texture);
 			Preview->Brush->ImageSize = FVector2D(128, 128);
 			Panel->Previews.Add(Id, Preview);
-			Panel->LastCandidateSignature = -1;
+			Panel->LastCandidateSignature = MAX_uint32;
 		}
 	};
 
-	// The vault copy first - it is on disk, it does not expire, and it costs nothing to read.
-	if (!Base->AbsoluteLocalPath.IsEmpty() && FPaths::FileExists(Base->AbsoluteLocalPath))
+	if (USurfaceForgeSubsystem* Subsystem = USurfaceForgeSubsystem::Get())
 	{
-		TArray<uint8> Bytes;
-		if (FFileHelper::LoadFileToArray(Bytes, *Base->AbsoluteLocalPath)) { Accept(Bytes); }
-		return;
-	}
-
-	if (Base->SourceUrl.IsEmpty()) { return; }
-	const TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = FHttpModule::Get().CreateRequest();
-	Request->SetVerb(TEXT("GET"));
-	Request->SetURL(Base->SourceUrl);
-	Request->OnProcessRequestComplete().BindLambda(
-		[Accept](FHttpRequestPtr, FHttpResponsePtr Response, bool bOk)
+		Subsystem->FreezeSwatch(Active(), Id, [Accept, Weak, DefinitionAtRequest](const FString& Path, const FString& Error)
 		{
-			if (bOk && Response.IsValid() && Response->GetResponseCode() == 200) { Accept(Response->GetContent()); }
+			TArray<uint8> Bytes;
+			if (!Path.IsEmpty() && FFileHelper::LoadFileToArray(Bytes, *Path)) Accept(Bytes);
+			else if (TSharedPtr<SSurfaceForgePanel> Panel = Weak.Pin(); Panel && Panel->Active() == DefinitionAtRequest.Get()) Panel->Message = Error;
 		});
-	Request->ProcessRequest();
+	}
 }
 
 void SSurfaceForgePanel::RebuildCandidates()
@@ -615,13 +780,13 @@ void SSurfaceForgePanel::RebuildCandidates()
 	CandidateTiles->ClearChildren();
 
 	const USurfaceDefinition* D = Active();
-	if (!D || D->Candidates.Num() == 0)
+	if (!D || !D->Candidates.ContainsByPredicate([](const FSurfaceCandidate& C) { return !C.bFullMaterial; }))
 	{
 		CandidateTiles->AddSlot().Padding(4)
 		[
 			SNew(STextBlock).AutoWrapText(true)
 				.Text(LOCTEXT("NoCandidates",
-					"No previews yet. Describe a surface above, or point it at a photo, and press Generate."))
+					"No base-colour swatches yet. Describe a surface or select a reference image, then generate swatches."))
 				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 		];
 		return;
@@ -640,7 +805,10 @@ void SSurfaceForgePanel::RebuildCandidates()
 		TSharedRef<SWidget> Face = (Found && Found->IsValid())
 			? StaticCastSharedRef<SWidget>(SNew(SImage).Image((*Found)->Brush.Get()))
 			: StaticCastSharedRef<SWidget>(SNew(STextBlock)
-				.Text(SurfacePanel::StatusLabel(Candidate.Status))
+				.Text(Candidate.Status == ESurfaceJobStatus::Succeeded && SurfacePanel::HasBaseColor(Candidate)
+					? LOCTEXT("MissingPreviewImage", "Image not shown")
+					: SurfacePanel::StatusLabel(Candidate.Status))
+				.AutoWrapText(true)
 				.Justification(ETextJustify::Center));
 
 		CandidateTiles->AddSlot().Padding(6)
@@ -656,7 +824,7 @@ void SSurfaceForgePanel::RebuildCandidates()
 					[
 						SNew(SButton)
 						.ButtonStyle(FAppStyle::Get(), "NoBorder")
-						.ToolTipText(LOCTEXT("EnlargeTip", "Show this one in the large preview."))
+						.ToolTipText(LOCTEXT("EnlargeTip", "Show a larger 2D base-colour swatch."))
 						.OnClicked(this, &SSurfaceForgePanel::OnFocusCandidate, Id)
 						[
 							SNew(SBox).HeightOverride(128).WidthOverride(128)[ Face ]
@@ -665,16 +833,14 @@ void SSurfaceForgePanel::RebuildCandidates()
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
 					[
 						SNew(STextBlock)
-							.Text(FText::Format(LOCTEXT("SeedFmt", "seed {0}{1}"),
-								FText::AsNumber(Candidate.Seed),
-								Candidate.bFullMaterial ? LOCTEXT("Full", "  (full)") : FText::GetEmpty()))
+							.Text(FText::Format(LOCTEXT("SeedFmt", "seed {0}"), FText::AsNumber(Candidate.Seed)))
 							.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
 					[
 						SNew(SButton)
 							.Text(bChosen ? LOCTEXT("Chosen", "chosen") : LOCTEXT("Choose", "Choose"))
-							.IsEnabled(Candidate.Status == ESurfaceJobStatus::Succeeded && !bChosen)
+							.IsEnabled(!bChosen && Candidate.Status == ESurfaceJobStatus::Succeeded && SurfacePanel::HasBaseColor(Candidate))
 							.OnClicked(this, &SSurfaceForgePanel::OnSelectCandidate, Id)
 					]
 				]
@@ -687,17 +853,17 @@ void SSurfaceForgePanel::RebuildMaterial()
 {
 	if (!MaterialBox.IsValid()) { return; }
 	MaterialBox->ClearChildren();
+	MaterialThumbnail.Reset();
 
 	const USurfaceDefinition* D = Active();
-	const bool bHave = D && D->LastImport.bSuccess && D->LastImport.Maps.Num() > 0;
+	const bool bHave = D && (!D->LastImport.Maps.IsEmpty() || !D->LastImport.Material.IsNull()
+		|| !D->LastImport.Error.IsEmpty() || !D->LastImport.Warnings.IsEmpty());
 	if (!bHave)
 	{
 		MaterialBox->AddSlot().AutoHeight()
 		[
 			SNew(STextBlock).AutoWrapText(true)
-				.Text(LOCTEXT("NoMaterial",
-					"No material yet. Choose a preview and graduate it - that replays its seed at full "
-					"quality and imports every map."))
+				.Text(LOCTEXT("NoMaterial", "No completed import yet. Choose a base-colour swatch and build the material."))
 				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 		];
 		return;
@@ -708,20 +874,34 @@ void SSurfaceForgePanel::RebuildMaterial()
 		SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 		[
-			SNew(STextBlock).Text(FText::FromString(
-				D->LastImport.Material.IsNull()
-					? TEXT("textures imported, no material instance")
-					: D->LastImport.Material.ToSoftObjectPath().GetAssetName()))
+			SNew(STextBlock).AutoWrapText(true).Text(
+				!D->LastImport.bSuccess
+					? LOCTEXT("IncompleteImport", "Import incomplete. Any assets listed below are partial results.")
+					: D->LastImport.Material.IsNull()
+						? LOCTEXT("TexturesOnly", "Textures imported; no material instance.")
+						: FText::Format(LOCTEXT("InstanceReady", "Material instance: {0}"),
+							FText::FromString(D->LastImport.Material.ToSoftObjectPath().GetAssetName())))
 		]
 		+ SHorizontalBox::Slot().AutoWidth()
 		[
-			SNew(SButton).Text(LOCTEXT("OpenMaterial2", "Open material"))
-				.IsEnabled(!D->LastImport.Material.IsNull())
+			SNew(SButton).Text(LOCTEXT("OpenMaterial2", "Open material editor"))
+				.IsEnabled(D->LastImport.bSuccess && !D->LastImport.Material.IsNull())
 				.OnClicked(this, &SSurfaceForgePanel::OnOpenMaterial)
 		]
 	];
 
 	const TSharedRef<SWrapBox> Maps = SNew(SWrapBox).UseAllottedSize(true);
+	if (D->LastImport.bSuccess)
+	{
+		if (UMaterialInterface* Material = D->LastImport.Material.LoadSynchronous())
+		{
+			MaterialThumbnail = MakeShared<FAssetThumbnail>(Material, 256, 256, UThumbnailManager::Get().GetSharedThumbnailPool());
+			MaterialBox->AddSlot().AutoHeight().HAlign(HAlign_Center).Padding(0, 2, 0, 8)
+			[
+				SNew(SBox).WidthOverride(232).HeightOverride(232)[ MaterialThumbnail->MakeThumbnailWidget() ]
+			];
+		}
+	}
 	for (const FSurfaceImportedMap& Map : D->LastImport.Maps)
 	{
 		UTexture2D* Texture = Map.Texture.LoadSynchronous();
@@ -760,6 +940,22 @@ void SSurfaceForgePanel::RebuildMaterial()
 		];
 	}
 	MaterialBox->AddSlot().AutoHeight()[ Maps ];
+	if (!D->LastImport.Maps.IsEmpty())
+	{
+		MaterialBox->AddSlot().AutoHeight()
+		[
+			SNew(STextBlock).AutoWrapText(true)
+				.Text(LOCTEXT("MapThumbnails", "Flat map thumbnails. Open the material editor for lit preview. Check Content Browser for unsaved assets."))
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+		];
+	}
+	if (!D->LastImport.Error.IsEmpty())
+	{
+		MaterialBox->AddSlot().AutoHeight()
+		[
+			SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(D->LastImport.Error))
+		];
+	}
 
 	for (const FString& Warning : D->LastImport.Warnings)
 	{
@@ -795,7 +991,7 @@ FReply SSurfaceForgePanel::OnSelectCandidate(FString CandidateId)
 	}
 	Message = Error;
 	FocusedCandidateId = CandidateId;
-	LastCandidateSignature = -1;
+	LastCandidateSignature = MAX_uint32;
 	return FReply::Handled();
 }
 
@@ -849,6 +1045,33 @@ FReply SSurfaceForgePanel::OnClearReference()
 	return FReply::Handled();
 }
 
+FReply SSurfaceForgePanel::OnImportLocal(bool bUseExistingMaps)
+{
+	IDesktopPlatform* Desktop = FDesktopPlatformModule::Get();
+	USurfaceForgeSubsystem* Subsystem = USurfaceForgeSubsystem::Get();
+	if (!Desktop || !Subsystem || !Active()) return FReply::Handled();
+	TArray<FString> Paths;
+	const void* Parent = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(AsShared());
+	if (Desktop->OpenFileDialog(Parent, bUseExistingMaps ? TEXT("Choose base color from the map set") : TEXT("Choose a surface photo"),
+		FPaths::ProjectDir(), FString(), bUseExistingMaps ? TEXT("Base-color PNG|*.png") : TEXT("Surface images|*.png;*.jpg;*.jpeg"),
+		EFileDialogFlags::None, Paths) && !Paths.IsEmpty())
+	{
+		const FSurfaceImportOutcome Result = Subsystem->ImportLocalSurface(Active(), Paths[0], bUseExistingMaps);
+		Message = Result.bSuccess ? FString::Printf(TEXT("Created %s"), *Result.Material.GetAssetName()) : Result.Error;
+	}
+	return FReply::Handled();
+}
+
+FReply SSurfaceForgePanel::OnMakeMapsFromSwatch()
+{
+	if (USurfaceForgeSubsystem* Subsystem = USurfaceForgeSubsystem::Get(); Subsystem && Active())
+	{
+		const FSurfaceImportOutcome Result = Subsystem->MakeMapsFromSwatch(Active(), Active()->SelectedCandidateId);
+		Message = Result.bSuccess ? FString::Printf(TEXT("Created %s from the chosen swatch"), *Result.Material.GetAssetName()) : Result.Error;
+	}
+	return FReply::Handled();
+}
+
 FReply SSurfaceForgePanel::OnGenerate()
 {
 	FString Error;
@@ -869,10 +1092,15 @@ FReply SSurfaceForgePanel::OnOpenMaterial()
 {
 	if (const USurfaceDefinition* D = Active())
 	{
-		if (UObject* Material = D->LastImport.Material.LoadSynchronous())
+		if (D->LastImport.bSuccess)
 		{
-			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Material);
+			if (UObject* Material = D->LastImport.Material.LoadSynchronous())
+			{
+				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Material);
+				return FReply::Handled();
+			}
 		}
+		Message = TEXT("No completed material instance could be opened.");
 	}
 	return FReply::Handled();
 }
@@ -885,7 +1113,8 @@ int32 SSurfaceForgePanel::ProviderMaxResolution() const
 	{
 		if (TSharedPtr<ISurfaceProvider> Provider = S->ResolveProvider(D))
 		{
-			const int32 Max = Provider->GetCaps().MaxResolution;
+			const FString ModelId = D->ModelId.IsEmpty() ? Provider->GetDefaultModelId() : D->ModelId;
+			const int32 Max = Provider->GetCapsForModel(ModelId).MaxResolution;
 			if (Max > 0) { return Max; }
 		}
 	}
@@ -895,17 +1124,15 @@ int32 SSurfaceForgePanel::ProviderMaxResolution() const
 bool SSurfaceForgePanel::CanGenerate() const
 {
 	const USurfaceDefinition* D = Active();
-	return D && (!D->Prompt.IsEmpty() || !D->ReferenceImage.IsNull())
-		&& D->Status != ESurfaceDefinitionStatus::Generating
-		&& D->Status != ESurfaceDefinitionStatus::Submitting;
+	return D && D->HasInput() && !D->IsBusy();
 }
 
 bool SSurfaceForgePanel::CanGraduate() const
 {
 	const USurfaceDefinition* D = Active();
-	return D && !D->SelectedCandidateId.IsEmpty()
-		&& D->Status != ESurfaceDefinitionStatus::Generating
-		&& D->Status != ESurfaceDefinitionStatus::Downloading;
+	const FSurfaceCandidate* Chosen = D ? D->FindSelectedCandidatePtr() : nullptr;
+	return D && !D->IsBusy() && Chosen && !Chosen->bFullMaterial
+		&& Chosen->Status == ESurfaceJobStatus::Succeeded && SurfacePanel::HasBaseColor(*Chosen);
 }
 
 FText SSurfaceForgePanel::ProviderStatusText() const
@@ -932,22 +1159,33 @@ FText SSurfaceForgePanel::EstimateText() const
 	USurfaceForgeSubsystem* S = USurfaceForgeSubsystem::Get();
 	const USurfaceDefinition* D = Active();
 	if (!S || !D) { return FText::GetEmpty(); }
+	const FSurfaceCandidate* Selected = D->FindSelectedCandidatePtr();
+	if (Selected && Selected->bFullMaterial && Selected->ProviderId == FName(TEXT("LocalFiles")))
+	{
+		return LOCTEXT("LocalFileTake", "Local source files. Reimport creates a new material.");
+	}
 
-	TSharedPtr<ISurfaceProvider> Provider = S->ResolveProvider(D);
-	if (!Provider.IsValid()) { return FText::GetEmpty(); }
+	const auto Estimate = [&](bool bFullMaterial) -> FText
+	{
+		if (bFullMaterial && !D->FindSelectedCandidatePtr())
+		{
+			return LOCTEXT("PickEstimate", "choose a swatch");
+		}
+		FSurfaceSubmitRequest Request;
+		TSharedPtr<ISurfaceProvider> Provider;
+		FString Reason;
+		if (!S->BuildGenerationPlan(D, bFullMaterial, Request, Provider, Reason) || !Provider.IsValid())
+		{
+			return Reason.IsEmpty() ? LOCTEXT("NoEstimate", "unavailable") : FText::FromString(Reason);
+		}
+		const FString Price = Provider->DescribeCost(Request.Control, bFullMaterial);
+		return FText::Format(LOCTEXT("EstimateProvider", "{0} | {1}"),
+			FText::FromString(Provider->GetDisplayName()),
+			Price.IsEmpty() ? LOCTEXT("NoQuote", "no price estimate") : FText::FromString(Price));
+	};
 
-	// Two prices, because they are genuinely different and the difference is the whole point: previews
-	// are cheap and plural, the material is one and can be an order of magnitude dearer.
-	FSurfaceGenerationControl Preview = D->Control;
-	Preview.bGenerateOnlyBaseColor = true;
-
-	FSurfaceGenerationControl Final = D->Control;
-	Final.bGenerateOnlyBaseColor = false;
-	Final.Variants = 1;
-
-	return FText::FromString(FString::Printf(
-		TEXT("Generate  -  %s") LINE_TERMINATOR TEXT("Graduate  -  %s"),
-		*Provider->DescribeCost(Preview, false), *Provider->DescribeCost(Final, true)));
+	return FText::Format(LOCTEXT("EstimateFmt", "Swatches: {0}\nMaterial from selected swatch: {1}"),
+		Estimate(false), Estimate(true));
 }
 
 FText SSurfaceForgePanel::StatusText() const
@@ -955,13 +1193,22 @@ FText SSurfaceForgePanel::StatusText() const
 	const USurfaceDefinition* D = Active();
 	if (!D) { return FText::FromString(Message); }
 
+	if (!Message.IsEmpty()) { return FText::FromString(Message); }
 	if (!D->LastError.IsEmpty()) { return FText::FromString(D->LastError); }
 
-	const UEnum* Enum = StaticEnum<ESurfaceDefinitionStatus>();
-	FString Line = FString::Printf(TEXT("%s  -  %s"), *D->GetName(),
-		*Enum->GetDisplayNameTextByValue(static_cast<int64>(D->Status)).ToString());
-	if (!Message.IsEmpty()) { Line += TEXT("  -  ") + Message; }
-	return FText::FromString(Line);
+	switch (D->Status)
+	{
+	case ESurfaceDefinitionStatus::Submitting: return LOCTEXT("SubmittingWork", "Submitting generation request...");
+	case ESurfaceDefinitionStatus::Generating: return LOCTEXT("GeneratingWork", "Generating swatches or material maps...");
+	case ESurfaceDefinitionStatus::Downloading: return LOCTEXT("DownloadingMaps", "Downloading and importing maps...");
+	case ESurfaceDefinitionStatus::Generated: return LOCTEXT("GeneratedOnly", "Generation finished. Assets are not imported by generation alone.");
+	case ESurfaceDefinitionStatus::Imported:
+		return !D->LastImport.bSuccess ? LOCTEXT("ImportNotReady", "Import incomplete. Review the last import.")
+			: D->LastImport.Material.IsNull() ? LOCTEXT("StatusMapsOnly", "Textures imported; no material instance.")
+				: LOCTEXT("StatusImported", "Material instance created. Open the material editor to review it.");
+	case ESurfaceDefinitionStatus::Failed: return LOCTEXT("FailedWork", "The latest task failed. Review the last import for details.");
+	default: return LOCTEXT("ReadyToStart", "Describe a surface or choose a reference image to begin.");
+	}
 }
 
 EActiveTimerReturnType SSurfaceForgePanel::Tick(double, float)
@@ -971,17 +1218,17 @@ EActiveTimerReturnType SSurfaceForgePanel::Tick(double, float)
 	{
 		for (const FSurfaceCandidate& Candidate : D->Candidates)
 		{
-			if (Candidate.Status == ESurfaceJobStatus::Succeeded) { EnsurePreview(Candidate); }
+			if (!Candidate.bFullMaterial && Candidate.Status == ESurfaceJobStatus::Succeeded) { EnsurePreview(Candidate); }
 		}
 
 		// A cheap "has anything changed" test, so the tiles rebuild when they need to and not twice a
 		// second while nothing is happening.
-		int32 Signature = D->Candidates.Num() * 31 + Previews.Num() * 7919
-			+ static_cast<int32>(GetTypeHash(D->SelectedCandidateId));
+		uint32 Signature = HashCombineFast(GetTypeHash(D->SelectedCandidateId), GetTypeHash(Previews.Num()));
 		for (const FSurfaceCandidate& Candidate : D->Candidates)
 		{
-			Signature = Signature * 31 + static_cast<int32>(Candidate.Status)
-				+ static_cast<int32>(Candidate.Progress * 100.f);
+			Signature = HashCombineFast(Signature, GetTypeHash(Candidate.CandidateId));
+			Signature = HashCombineFast(Signature, static_cast<uint32>(Candidate.Status));
+			Signature = HashCombineFast(Signature, static_cast<uint32>(SurfacePanel::HasBaseColor(Candidate)));
 		}
 		if (Signature != LastCandidateSignature)
 		{
@@ -1007,9 +1254,18 @@ EActiveTimerReturnType SSurfaceForgePanel::Tick(double, float)
 			RebuildCandidates();
 		}
 
-		const int32 MaterialSignature = D->LastImport.Maps.Num() * 31
-			+ (D->LastImport.bSuccess ? 1 : 0)
-			+ static_cast<int32>(GetTypeHash(D->LastImport.Material.ToSoftObjectPath().ToString()));
+		uint32 MaterialSignature = HashCombineFast(GetTypeHash(D->LastImport.Material.ToSoftObjectPath().ToString()),
+			static_cast<uint32>(D->LastImport.bSuccess));
+		for (const FSurfaceImportedMap& Map : D->LastImport.Maps)
+		{
+			MaterialSignature = HashCombineFast(MaterialSignature, static_cast<uint32>(Map.Type));
+			MaterialSignature = HashCombineFast(MaterialSignature, GetTypeHash(Map.Texture.ToSoftObjectPath().ToString()));
+		}
+		for (const FString& Warning : D->LastImport.Warnings)
+		{
+			MaterialSignature = HashCombineFast(MaterialSignature, GetTypeHash(Warning));
+		}
+		MaterialSignature = HashCombineFast(MaterialSignature, GetTypeHash(D->LastImport.Error));
 		if (MaterialSignature != LastMaterialSignature)
 		{
 			LastMaterialSignature = MaterialSignature;
@@ -1019,7 +1275,7 @@ EActiveTimerReturnType SSurfaceForgePanel::Tick(double, float)
 	else if (LastCandidateSignature != 0)
 	{
 		LastCandidateSignature = 0;
-		LastMaterialSignature = -1;
+		LastMaterialSignature = MAX_uint32;
 		RebuildCandidates();
 		RebuildMaterial();
 	}

@@ -37,6 +37,10 @@ public:
 	UPROPERTY(config, EditAnywhere, Category="Graduation|Masters") TSoftObjectPtr<UMaterialInterface> DecalMaster =
 		TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/SurfaceForge/Masters/M_SurfaceForge_Decal.M_SurfaceForge_Decal")));
 
+	/** Optional project-authored masters implementing the placement contract. */
+	UPROPERTY(config, EditAnywhere, Category="Graduation|Masters") TSoftObjectPtr<UMaterialInterface> MeshUVMaster;
+	UPROPERTY(config, EditAnywhere, Category="Graduation|Masters") TSoftObjectPtr<UMaterialInterface> WorldMaster;
+
 	/** Where Deploy Masters copies them, so generated materials survive this plugin being removed. */
 	UPROPERTY(config, EditAnywhere, Category="Graduation|Masters") FString DeployMastersTo = TEXT("/Game/_Generated/SurfaceForge/Masters");
 	UPROPERTY(config, EditAnywhere, Category="Paths") FString DefinitionsRoot = TEXT("/Game/_Generated/SurfaceForge/Definitions");

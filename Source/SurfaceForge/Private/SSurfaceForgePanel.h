@@ -58,6 +58,7 @@ private:
 	TSharedRef<SWidget> BuildControls();
 	TSharedRef<SWidget> BuildActions();
 	TSharedRef<SWidget> BuildFinish();
+	TSharedRef<SWidget> BuildPlacement();
 	TSharedRef<SWidget> BuildFocus();
 	void RebuildCandidates();
 	void RebuildMaterial();
@@ -67,6 +68,8 @@ private:
 	FReply OnGenerate();
 	FReply OnGraduate();
 	FReply OnUseSelectedTexture();
+	FReply OnImportLocal(bool bUseExistingMaps);
+	FReply OnMakeMapsFromSwatch();
 	FReply OnClearReference();
 	FReply OnOpenMaterial();
 	FReply OnSelectCandidate(FString CandidateId);
@@ -89,9 +92,10 @@ private:
 	TWeakObjectPtr<USurfaceDefinition> ActiveDefinition;
 	TArray<TSharedPtr<FString>> DefinitionOptions;
 	TArray<TSharedPtr<FString>> ProviderOptions;
-	TArray<TSharedPtr<FString>> MaterialTypeOptions;
+	TArray<TSharedPtr<ESurfaceMaterialType>> MaterialTypeOptions;
 	TSharedPtr<SWrapBox> CandidateTiles;
 	TSharedPtr<SVerticalBox> MaterialBox;
+	TSharedPtr<class FAssetThumbnail> MaterialThumbnail;
 	TMap<FString, TSharedPtr<FPreview>> Previews;
 	TMap<FString, TSharedPtr<FSlateBrush>> MapBrushes;
 	TSet<FString> PreviewsRequested;
@@ -100,8 +104,8 @@ private:
 	FString FocusedCandidateId;
 
 	FString Message;
-	int32 LastCandidateSignature = -1;
-	int32 LastMaterialSignature = -1;
+	uint32 LastCandidateSignature = MAX_uint32;
+	uint32 LastMaterialSignature = MAX_uint32;
 
 	/** The panel currently on screen, so OpenFor can point an open tab at a different surface. */
 	static TWeakPtr<SSurfaceForgePanel> Live;

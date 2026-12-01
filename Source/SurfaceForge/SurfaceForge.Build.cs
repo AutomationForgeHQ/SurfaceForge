@@ -28,7 +28,7 @@ public class SurfaceForge : ModuleRules
 			"UnrealEd", "AssetTools", "AssetRegistry", "ImageWrapper", "ImageCore",
 			"RenderCore", "Json", "JsonUtilities", "Projects", "Slate", "SlateCore",
 			"InputCore", "ToolMenus", "WorkspaceMenuStructure", "ContentBrowser", "HTTP", "EditorStyle",
-			"AssetDefinition" // decides colour, category and what double-click opens
+			"DesktopPlatform", "AssetDefinition" // decides colour, category and what double-click opens
 		});
 
 		if (Target.Platform == UnrealTargetPlatform.Win64)

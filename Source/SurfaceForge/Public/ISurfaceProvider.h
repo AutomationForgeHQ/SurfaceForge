@@ -17,6 +17,7 @@ struct FSurfaceSubmitResult
 	bool bSuccess = false;
 	FString JobId;
 	int32 Seed = 0;
+	bool bHasSeed = false;
 	FString Error;
 };
 
@@ -33,6 +34,7 @@ struct FSurfaceManifestResult
 	bool bSuccess = false;
 	TArray<FSurfaceMapArtifact> Maps;
 	int32 Seed = 0;
+	bool bHasSeed = false;
 	FString ResolvedPrompt;
 	FString Error;
 };
@@ -50,6 +52,7 @@ public:
 	virtual FName GetProviderId() const = 0;
 	virtual FString GetDisplayName() const = 0;
 	virtual FSurfaceProviderCaps GetCaps() const = 0;
+	virtual FSurfaceProviderCaps GetCapsForModel(const FString&) const { return GetCaps(); }
 	virtual bool IsAvailable(FString& OutReason) const = 0;
 	virtual void RefreshState(TFunction<void()> OnDone) { OnDone(); }
 	virtual void PrepareForWork(TFunction<void(bool, const FString&)> OnReady)
